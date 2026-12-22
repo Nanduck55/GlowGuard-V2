@@ -1,0 +1,379 @@
+@import url('https://fonts.googleapis.com/css2?family=EB+Garamond:wght@500;600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html { scroll-behavior: smooth; }
+
+body {
+  @apply bg-gradient-to-br from-cream to-gg-50 text-ink font-sans min-h-screen;
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full font-bold text-sm transition-all duration-200 select-none;
+  }
+  .btn-primary {
+    @apply btn text-white border-0 bg-gradient-to-br from-gg-600 to-gg-500 shadow-[0_8px_20px_rgba(34,197,94,.35)] hover:-translate-y-0.5 hover:shadow-[0_12px_26px_rgba(34,197,94,.45)] active:translate-y-0;
+  }
+  .btn-ghost {
+    @apply btn bg-white border-[1.5px] border-gg-600 text-gg-700 hover:bg-gg-600 hover:text-white;
+  }
+  .btn-outline {
+    @apply btn bg-white border-[1.5px] border-gg-300 text-gg-700 font-semibold hover:bg-gg-100;
+  }
+  .btn-danger {
+    @apply btn bg-white border-[1.5px] border-red-400 text-red-600 hover:bg-red-500 hover:text-white hover:border-red-500;
+  }
+  /* Standard inner-page container: same width as the navbar (max-w-6xl),
+     same gutters, and bottom room for the floating mobile nav bar. */
+  .page {
+    @apply mx-auto w-full max-w-6xl px-4 pt-8 pb-28 sm:px-6 sm:pt-10 md:pb-14;
+  }
+  .card {
+    @apply bg-white border border-gg-100 rounded-2xl shadow-card;
+  }
+  .input {
+    @apply w-full px-4 py-3 rounded-xl border-[1.5px] border-gg-200 text-sm text-ink bg-white
+      focus:outline-none focus:border-gg-600 focus:ring-4 focus:ring-gg-600/10 transition;
+  }
+  .label {
+    @apply block text-[13px] font-bold text-gg-800 mb-1.5;
+  }
+  .badge-am { @apply inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-extrabold bg-amber-100 text-amber-700; }
+  .badge-pm { @apply inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-extrabold bg-indigo-100 text-indigo-700; }
+}
+
+
+button { font: inherit; }
+
+/* ------------------------------------------------------------------ */
+/*  DARK MODE                                                          */
+/*  Written as plain CSS (not Tailwind's `dark:` variant) since this   */
+/*  project's tailwind.config isn't part of these files, so we can't   */
+/*  assume `darkMode: 'class'` is set there. Toggling `.dark` on <html>*/
+/*  (see AppContext) is enough to trigger these rules on their own.    */
+/* ------------------------------------------------------------------ */
+html.dark body {
+  @apply bg-none bg-[#12181a] text-[#e7ede9];
+}
+
+html.dark .card,
+html.dark .bg-white {
+  background-color: #1b2320 !important;
+}
+
+html.dark .card {
+  border-color: #2a352f !important;
+}
+
+html.dark .input {
+  background-color: #1b2320 !important;
+  border-color: #2a352f !important;
+  color: #e7ede9 !important;
+}
+
+html.dark .text-ink,
+html.dark .text-\[\#202621\],
+html.dark .text-\[\#263129\] {
+  color: #e7ede9 !important;
+}
+
+/* The "i" info icon in the Add/Edit Product form (text-ink/80, hover:text-ink)
+   is a different class from .text-ink, so it needs its own light colour here. */
+html.dark .text-ink\/80 {
+  color: rgba(231, 237, 233, 0.85) !important;
+}
+html.dark .text-ink\/80.hover\:text-ink:hover {
+  color: #e7ede9 !important;
+}
+
+html.dark .text-muted,
+html.dark .text-gray-500,
+html.dark .text-\[\#59645d\],
+html.dark .text-\[\#667169\],
+html.dark .text-\[\#647068\] {
+  color: #9ba8a1 !important;
+}
+
+html.dark .border-gg-100,
+html.dark .border-\[\#dfe6e1\],
+html.dark .border-\[\#d9e0db\],
+html.dark .border-\[\#cfd7d1\] {
+  border-color: #2a352f !important;
+}
+
+html.dark .bg-\[\#f5f9f6\],
+html.dark .bg-\[\#f8faf8\],
+html.dark .bg-\[\#eef2ed\] {
+  background-color: #171f1c !important;
+}
+
+html.dark .account-card {
+  background-color: #1f2a24 !important;
+  border-color: #2a352f !important;
+}
+
+/* Routine page — "Your morning/night skincare routine" panel.
+   In light mode it is a pale green tint (bg-gg-100/70); in dark mode that tint
+   stayed light while the text switched to light colours, so it was unreadable. */
+html.dark .bg-gg-100\/70 {
+  background-color: #202b26 !important;
+  border-color: #2f3c35 !important;
+}
+
+/* Empty-state box inside that panel */
+html.dark .bg-white\/80 {
+  background-color: #1b2320 !important;
+}
+
+/* Hover highlight in dropdown menus (routine "⋯" menu, profile menu):
+   the light hover fill made the light text unreadable. */
+html.dark .hover\:bg-gg-50:hover {
+  background-color: #26332c !important;
+}
+
+/* GlowCouncil recommendations page — serif headings are dark green in light
+   mode, so they need a light tint on the dark background. */
+html.dark .rec-heading {
+  color: #cfe3d6 !important;
+}
+
+/* ------------------------------------------------------------------ */
+/*  ADMIN PORTAL DARK MODE                                             */
+/*  The admin pages use hard-coded light colours (see pages/admin/     */
+/*  adminUi.jsx), so they're re-mapped here, scoped to `.gg-admin`.    */
+/*  The profile dropdown reuses the shared rules above.                */
+/* ------------------------------------------------------------------ */
+html.dark .gg-admin {
+  color: #e7ede9;
+  color-scheme: dark; /* dark native <select> popups + scrollbars */
+}
+
+/* page background (more specific than the shared `.bg-white` rule) */
+html.dark .gg-admin.bg-white {
+  background-color: #12181a !important;
+}
+
+html.dark .gg-admin .text-black {
+  color: #e7ede9 !important;
+}
+
+/* sidebar + phone header */
+html.dark .gg-admin .bg-\[\#17502f\] {
+  background-color: #0d2a1b !important;
+}
+
+/* stat cards / user rows / detail panels */
+html.dark .gg-admin .bg-\[\#e1eadb\] {
+  background-color: #1b2320 !important;
+  outline: 1px solid #2a352f;
+  outline-offset: -1px;
+}
+
+/* inputs + selects (darker than the cards they sit on) */
+html.dark .gg-admin input,
+html.dark .gg-admin select,
+html.dark .gg-admin textarea {
+  background-color: #12181a !important;
+  border-color: #3a4a41 !important;
+  color: #e7ede9 !important;
+}
+html.dark .gg-admin input::placeholder {
+  color: #7d8a83;
+}
+
+/* outline button */
+html.dark .gg-admin .border-\[\#1f2a24\] {
+  border-color: #3a4a41 !important;
+}
+html.dark .gg-admin .hover\:bg-\[\#f1f5ee\]:hover {
+  background-color: #26332c !important;
+}
+
+/* status badges */
+html.dark .gg-admin .bg-\[\#dcf5e3\] {
+  background-color: rgba(74, 222, 128, 0.16) !important;
+  color: #6fdc97 !important;
+}
+html.dark .gg-admin .bg-\[\#fbd5d9\] {
+  background-color: rgba(248, 113, 113, 0.16) !important;
+  color: #ff9aa8 !important;
+}
+
+/* error text + dropdown "Log out" */
+html.dark .gg-admin .text-red-600 {
+  color: #ff8a8a !important;
+}
+html.dark .gg-admin .hover\:bg-red-50:hover {
+  background-color: rgba(248, 113, 113, 0.14) !important;
+}
+
+/* secondary line in phone user cards (md+ inherits the normal colour) */
+@media (max-width: 767px) {
+  html.dark .gg-admin .text-\[\#3d4a42\] {
+    color: #9ba8a1 !important;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  BEAUTY CONSULTANT PORTAL DARK MODE                                 */
+/*  Same idea as the admin block above, in a plum-tinted palette to    */
+/*  match the portal's rose/plum accent. Scoped to `.gg-consultant`.   */
+/* ------------------------------------------------------------------ */
+html.dark .gg-consultant {
+  color: #f1e8ee;
+  color-scheme: dark;
+}
+
+/* page background */
+html.dark .gg-consultant.bg-white {
+  background-color: #161216 !important;
+}
+
+/* every other white surface in the portal: top bar, dropdown, cards */
+html.dark .gg-consultant .bg-white {
+  background-color: #231a21 !important;
+}
+
+html.dark .gg-consultant .text-black,
+html.dark .gg-consultant .text-ink {
+  color: #f1e8ee !important;
+}
+
+/* sidebar + phone header */
+html.dark .gg-consultant .bg-\[\#5c1a45\] {
+  background-color: #2e0d23 !important;
+}
+
+/* big panels (rules list, forms, details) and the curation category bands */
+html.dark .gg-consultant .bg-\[\#eab5d7\],
+html.dark .gg-consultant .bg-\[\#f8dcec\],
+html.dark .gg-consultant .bg-\[\#e8cddf\] {
+  background-color: #231a21 !important;
+  outline: 1px solid #3b2a36;
+  outline-offset: -1px;
+}
+
+/* recommendation cards sit on the bands, so they need to be lighter */
+html.dark .gg-consultant article.bg-white {
+  background-color: #302230 !important;
+}
+
+/* star-ingredient chip */
+html.dark .gg-consultant .bg-\[\#dc9bc8\] {
+  background-color: rgba(220, 155, 200, 0.2) !important;
+  color: #f2c9e4 !important;
+}
+
+/* curation category headings (dark green serif in light mode) */
+html.dark .gg-consultant .text-\[\#1f4d36\] {
+  color: #cfe3d6 !important;
+}
+
+/* secondary text */
+html.dark .gg-consultant .text-\[\#3d3d3d\] { color: #cbbfc7 !important; }
+html.dark .gg-consultant .text-\[\#59464f\] { color: #b7a7b1 !important; }
+html.dark .gg-consultant .text-\[\#3d4a42\] { color: #b7a7b1 !important; }
+html.dark .gg-consultant .text-\[\#59645d\] { color: #b7a7b1 !important; }
+html.dark .gg-consultant .text-muted        { color: #b7a7b1 !important; }
+
+/* inputs, selects, textareas (darker than the panels they sit on) */
+html.dark .gg-consultant input,
+html.dark .gg-consultant select,
+html.dark .gg-consultant textarea {
+  background-color: #161216 !important;
+  border-color: #4a3744 !important;
+  color: #f1e8ee !important;
+}
+html.dark .gg-consultant input::placeholder,
+html.dark .gg-consultant textarea::placeholder {
+  color: #8f8089;
+}
+
+/* borders + hover fills (outline button, dropdown rows, avatar pill) */
+html.dark .gg-consultant .border-\[\#1f2a24\] {
+  border-color: #4a3744 !important;
+}
+html.dark .gg-consultant .border-gg-100 {
+  border-color: #3b2a36 !important;
+}
+html.dark .gg-consultant .hover\:bg-\[\#f7e6f0\]:hover {
+  background-color: #3a2636 !important;
+}
+
+/* error text + dropdown "Log out" */
+html.dark .gg-consultant .text-red-600 {
+  color: #ff8a8a !important;
+}
+html.dark .gg-consultant .hover\:bg-red-50:hover {
+  background-color: rgba(248, 113, 113, 0.14) !important;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Recommendations → "Add to Routine" window in dark mode.            */
+/*  It is light green in light mode; here it follows the dark cards    */
+/*  so the buttons, day circles and dropdown inside it match.          */
+/* ------------------------------------------------------------------ */
+html.dark .gg-reco-modal {
+  background-color: #1f2923 !important;
+  border-color: #2a352f !important;
+}
+html.dark .gg-reco-modal .text-\[\#1c2b22\] { color: #e7ede9 !important; }
+html.dark .gg-reco-modal .text-\[\#3a4a40\] { color: #9ba8a1 !important; }
+html.dark .gg-reco-modal .bg-amber-50 { background-color: #3a2f14 !important; }
+html.dark .gg-reco-modal .text-amber-900 { color: #fcd98a !important; }
+html.dark .gg-reco-modal .text-amber-800 { color: #f1c779 !important; }
+html.dark .gg-reco-modal .text-amber-800\/80 { color: rgba(241, 199, 121, 0.8) !important; }
+
+/* ------------------------------------------------------------------ */
+/*  Safety messages: one card per rule.                                */
+/*  Potential Conflict = orange, Caution = coral, Info = green.        */
+/*  Used by the Routine Safety list, the product form and the          */
+/*  Recommendations "Add to Routine" window.                           */
+/* ------------------------------------------------------------------ */
+.sev-conflict { --sev-color: #f89341; --sev-bg: #fff4ea; --sev-border: rgba(248, 147, 65, 0.45); --sev-text: #8a3f08; }
+.sev-caution  { --sev-color: #ff6b5e; --sev-bg: #fff1ef; --sev-border: rgba(255, 107, 94, 0.45); --sev-text: #a32a1f; }
+.sev-info     { --sev-color: #4fb477; --sev-bg: #eef9f2; --sev-border: rgba(79, 180, 119, 0.45); --sev-text: #226b3f; }
+html.dark .sev-conflict { --sev-bg: #3a2410; --sev-text: #fbc08f; }
+html.dark .sev-caution  { --sev-bg: #3b1b18; --sev-text: #ffb3ab; }
+html.dark .sev-info     { --sev-bg: #14301f; --sev-text: #9fe0b7; }
+
+.sev-card {
+  background-color: var(--sev-bg);
+  border: 1px solid var(--sev-border);
+  border-left: 5px solid var(--sev-color);
+  border-radius: 0.875rem;
+  padding: 0.75rem 1rem;
+  text-align: left;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.sev-badge {
+  display: inline-block;
+  background-color: var(--sev-color);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 0.3rem 0.65rem;
+  border-radius: 0.375rem;
+  white-space: nowrap;
+}
+.sev-text { color: var(--sev-text); }
+
+/* ------------------------------------------------------------------ */
+/*  Frequency picker: "strong active" tip (light + dark mode)          */
+/* ------------------------------------------------------------------ */
+.sched-tip {
+  background-color: #f7faf5;
+  border-color: #9db39b;
+  color: #1c2b22;
+}
+.sched-tip button { color: #15803d; }
+html.dark .sched-tip {
+  background-color: #14301f;
+  border-color: #2f5a41;
+  color: #d7efe0;
+}
+html.dark .sched-tip button { color: #7fe0a5; }
