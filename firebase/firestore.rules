@@ -1,0 +1,46 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && request.auth.token.admin == true; }
+    function isConsultant() { return signedIn() && request.auth.token.consultant == true; }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid) && !request.resource.data.keys().hasAny(['role']);
+      allow update: if isAdmin() || (isOwner(uid) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role']));
+
+      match /{subcollection}/{docId} {
+        allow read, write: if isOwner(uid) || isAdmin();
+      }
+    }
+
+    match /ingredients/{id} {
+      allow read: if signedIn();
+      allow write: if isConsultant() || isAdmin();
+    }
+
+    match /clashRules/{id} {
+      allow read: if signedIn();
+      allow write: if isConsultant() || isAdmin();
+    }
+
+    match /products/{id} {
+      allow read: if signedIn() && (
+        resource.data.verificationStatus == 'verified' ||
+        resource.data.ownerUid == request.auth.uid ||
+        isConsultant() ||
+        isAdmin()
+      );
+      allow create: if signedIn() && request.resource.data.verificationStatus == 'pending';
+      allow update: if isConsultant() || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /recommendations/{id} {
+      allow read: if signedIn();
+      allow write: if isConsultant() || isAdmin();
+    }
+  }
+}
