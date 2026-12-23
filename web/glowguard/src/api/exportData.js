@@ -1,4 +1,5 @@
-import { api } from './client'
+import { auth, db } from './client'
+import { collection, getDocs } from 'firebase/firestore'
 import { CATEGORIES, SEVERITY_LEVELS } from './constants'
 
 /**
@@ -65,9 +66,54 @@ function rangeBounds(range) {
 const rangeLabel = (range) => USER_RANGES.find((r) => r.value === range)?.label ?? 'All time'
 
 async function fetchRoutineExport(range) {
+  const uid = auth.currentUser?.uid
+  if (!uid) return { days: [], items: [] }
+
   const { from, to } = rangeBounds(range)
-  const { data } = await api.get('/export.php', { params: { ...(from && { from }), ...(to && { to }) } })
-  return data
+  const [routineSnap, shelfSnap] = await Promise.all([
+    getDocs(collection(db, 'users', uid, 'routines')),
+    getDocs(collection(db, 'users', uid, 'shelf')),
+  ])
+
+  const productsById = new Map(
+    shelfSnap.docs.map((d) => [String(d.id), { id: d.id, ...d.data() }])
+  )
+
+  const days = []
+  const items = []
+
+  routineSnap.docs
+    .filter((d) => (!from || d.id >= from) && (!to || d.id <= to))
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .forEach((docSnap) => {
+      const date = docSnap.id
+      const routineItems = Array.isArray(docSnap.data().items)
+        ? docSnap.data().items
+        : []
+
+      let completed = 0
+      routineItems.forEach((entry) => {
+        const prod = productsById.get(String(entry.productId))
+        const done = Boolean(entry.done ?? entry.completed)
+        if (done) completed += 1
+
+        items.push({
+          date,
+          period: entry.period ?? timeLabel(prod?.timeOfDay),
+          product: prod?.name ?? String(entry.productId),
+          category: prod?.category ?? '',
+          done,
+        })
+      })
+
+      days.push({
+        date,
+        completed,
+        total: routineItems.length,
+      })
+    })
+
+  return { days, items }
 }
 
 function routineSections(data) {
