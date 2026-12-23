@@ -6,8 +6,6 @@ GlowGuard v2 (`v2.x.y`) is the upgraded release of **GlowGuard: Skincare Routine
 
 ---
 
-## 🛡️ Tech Stack & Architecture
-
 ## 🛡️ Tech Stack & Badges
 
 ### Project & Status
