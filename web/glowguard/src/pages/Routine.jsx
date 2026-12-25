@@ -1131,14 +1131,15 @@ export default function Routine() {
                       <button
                         type="button"
                         onClick={async () => {
-                          await toggleComplete(
-                            dateKey,
-                            p.id,
-                            !item.completed,
-                            timeOfDay
-                          )
-
-                          await reload()
+                          try {
+                            console.log('1. clicking:', { dateKey, productId: p.id, next: !item.completed, timeOfDay })
+                            await toggleComplete(dateKey, p.id, !item.completed, timeOfDay)
+                            console.log('2. toggleComplete finished')
+                            await reload()
+                            console.log('3. reload finished')
+                          } catch (err) {
+                            console.error('COMPLETE BUTTON FAILED:', err)
+                          }
                         }}
                         aria-label={
                           item.completed

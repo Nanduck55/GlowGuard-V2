@@ -146,7 +146,8 @@ export function AppProvider({ children }) {
     notify(`Added to routine for ${dates.length} days.`)
   }
   const toggleComplete = async (date, productId, completed, timeOfDay) => {
-    await updateRoutineItem(date, productId, { completed, timeOfDay })
+    const field = timeOfDay === 'PM' ? 'completedPM' : 'completedAM'
+    await updateRoutineItem(date, productId, { [field]: Boolean(completed) })
     // Keep each product's usage count (Routine Insights) current.
     fetchProducts().then((list) => Array.isArray(list) && setProducts(list)).catch(() => {})
   }
@@ -156,7 +157,7 @@ export function AppProvider({ children }) {
   }
   const removeFromRoutineAction = async (date, productId, scope) => {
     await removeFromRoutine(date, productId, scope)
-    notify(scope === 'following' ? 'Removed from this day and all following days.' : 'Removed from routine.', false)
+    notify(scope === 'future' || scope === 'all' ? 'Removed from this day and all following days.' : 'Removed from routine.', false)
   }
 
   /* ---------------- tracker ---------------- */

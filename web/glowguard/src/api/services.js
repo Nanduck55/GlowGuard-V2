@@ -21,6 +21,7 @@ import {
   where,
 } from 'firebase/firestore'
 import { CATEGORIES, SKIN_TYPES } from './constants'
+import { DEFAULT_INGREDIENTS } from './seed'
 
 /* ------------------------------------------------------------------ */
 /*  INTERNAL HELPERS                                                   */
@@ -108,7 +109,9 @@ export function restoreSession() {
 export async function updateProfile(patch) {
   const uid = requireUid()
   const ref = doc(db, 'users', uid)
-  await updateDoc(ref, patch)
+  await setDoc(ref, {
+    ...patch,email: auth.currentUser?.email || patch.email || '', 
+  }, { merge: true })
   return fetchUserProfile(uid, auth.currentUser?.email)
 }
 
@@ -219,9 +222,13 @@ export async function addToRoutineDates(dates, productId, period, schedule) {
 export async function updateRoutineItem(date, productId, patch) {
   const uid = requireUid()
   const items = await readRoutineItems(uid, date)
-  const next = items.map((item) =>
-    String(item.productId) === String(productId) ? { ...item, ...patch } : item
-  )
+  const idx = items.findIndex((item) => String(item.productId) === String(productId))
+
+  const next =
+    idx >= 0
+      ? items.map((item, i) => (i === idx ? { ...item, ...patch } : item))
+      : [...items, { productId: String(productId), ...patch }]
+
   return writeRoutineItems(uid, date, next)
 }
 
@@ -289,11 +296,21 @@ export async function fetchAdminData() {
     getDocs(collection(db, 'activeIngredients')),
     getDocs(collection(db, 'clashRules')),
   ])
-  const ingredients = ingSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
+
+  // Convert Firestore docs into plain strings so ProductForm doesn't crash on objects.
+  const rawIngredients = ingSnap.docs
+    .map((d) => {
+      const data = d.data()
+      return typeof data?.name === 'string' ? data.name.trim() : ''
+    })
+    .filter(Boolean)
+
+  // Use Firestore ingredients when available; fall back to seed.js if the collection is empty.
+  const ingredients = rawIngredients.length > 0 ? rawIngredients : DEFAULT_INGREDIENTS
   const rules = ruleSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
+
   return { ingredients, rules }
 }
-
 export async function fetchIngredientDescriptions() {
   const snap = await getDocs(collection(db, 'activeIngredients'))
   const map = {}
