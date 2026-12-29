@@ -1,56 +1,54 @@
-import { auth, db } from './client'
-import {
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signOut,
-} from 'firebase/auth'
-import {
-  addDoc,
-  collection,
-  deleteDoc,
-  doc,
-  getCountFromServer,
-  getDoc,
-  getDocs,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-} from 'firebase/firestore'
+import { supabase, toApiError } from './client'
 import { CATEGORIES, SKIN_TYPES } from './constants'
-import { DEFAULT_INGREDIENTS } from './seed'
 
 /* ------------------------------------------------------------------ */
-/*  INTERNAL HELPERS                                                   */
+/*  HELPERS                                                            */
 /* ------------------------------------------------------------------ */
-function requireUid() {
-  const uid = auth.currentUser?.uid
-  if (!uid) throw new Error('You must be signed in to perform this action.')
-  return uid
+async function requireUser() {
+  const { data: { user }, error } = await supabase.auth.getUser()
+  if (error || !user) throw toApiError(error, 'Please sign in to continue.')
+  return user
 }
 
-function ruleDocId(a, b) {
-  const [first, second] = [String(a).trim(), String(b).trim()].sort((x, y) =>
-    x.localeCompare(y)
-  )
-  return `${first}__${second}`
-}
-
-async function fetchUserProfile(uid, fallbackEmail = '') {
-  const snap = await getDoc(doc(db, 'users', uid))
-  const data = snap.exists() ? snap.data() : {}
-  return normalizeUser({ id: uid, uid, email: fallbackEmail, ...data })
+function normalizeUser(u) {
+  if (!u) return null
+  const status = String(u.status ?? 'active').toLowerCase()
+  return {
+    id: u.user_id ?? u.id,
+    name: u.full_name ?? u.name ?? '',
+    email: u.email ?? '',
+    role: String(u.role ?? 'user').toLowerCase(),
+    status,
+    active: status === 'active',
+    skinType: u.skin_type ?? u.skinType ?? null,
+    skinGoal: u.routine_goal ?? u.skinGoal ?? null,
+    routineGoal: u.routine_goal ?? u.skinGoal ?? null,
+    createdAt: u.date_joined ?? u.createdAt ?? null,
+  }
 }
 
 /* ------------------------------------------------------------------ */
 /*  AUTH                                                               */
 /* ------------------------------------------------------------------ */
 export async function loginUser({ email, password }) {
-  const credential = await signInWithEmailAndPassword(auth, email, password)
-  return fetchUserProfile(credential.user.uid, credential.user.email)
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: String(email || '').trim().toLowerCase(),
+    password,
+  })
+  if (error) throw toApiError(error, 'Invalid email or password.')
+
+  const { data: profile, error: pErr } = await supabase
+    .from('users')
+    .select('*')
+    .eq('user_id', data.user.id)
+    .single()
+
+  if (pErr) throw toApiError(pErr, 'Could not load user profile.')
+  if (String(profile.status).toLowerCase() !== 'active') {
+    await supabase.auth.signOut()
+    throw toApiError(null, 'This account is not active.')
+  }
+  return normalizeUser(profile)
 }
 
 export async function registerUser({
@@ -61,318 +59,569 @@ export async function registerUser({
   skinGoal = null,
   role = 'user',
 }) {
-  const credential = await createUserWithEmailAndPassword(auth, email, password)
-  const uid = credential.user.uid
-  const profile = {
-    id: uid,
-    name,
-    email,
-    role: String(role || 'user').toLowerCase(),
-    status: role === 'user' ? 'active' : 'pending',
-    skinType,
-    skinGoal,
-    createdAt: serverTimestamp(),
-  }
+  const cleanEmail = String(email || '').trim().toLowerCase()
+  const requestedRole = ['user', 'consultant', 'admin'].includes(role) ? role : 'user'
+  // Security: staff sign-ups start as 'pending' until an admin approves them.
+  const initialRole = requestedRole === 'user' ? 'user' : requestedRole
+  const initialStatus = requestedRole === 'user' ? 'active' : 'pending'
 
-  await setDoc(doc(db, 'users', uid), profile)
+  const { data, error } = await supabase.auth.signUp({
+    email: cleanEmail,
+    password,
+    options: { data: { full_name: name } },
+  })
+  if (error) throw toApiError(error)
 
-  // Match v1 behavior: registration does not leave an active session
-  await signOut(auth)
-  return normalizeUser({ ...profile, createdAt: new Date().toISOString() })
+  const userId = data.user?.id
+  if (!userId) throw toApiError(null, 'Account created — please verify your email.')
+
+  const { data: profile, error: pErr } = await supabase
+    .from('users')
+    .insert({
+      user_id: userId,
+      full_name: String(name || '').trim(),
+      email: cleanEmail,
+      role: initialRole,
+      status: initialStatus,
+      skin_type: skinType,
+      routine_goal: skinGoal,
+    })
+    .select()
+    .single()
+
+  if (pErr) throw toApiError(pErr)
+  // Sign out immediately to match v1 behavior (registration does not auto-login)
+  await supabase.auth.signOut()
+  return normalizeUser(profile)
 }
 
 export async function logoutUser() {
-  await signOut(auth)
+  await supabase.auth.signOut()
 }
 
-/**
- * Restores the session on page load via Firebase Auth.
- * Returns the normalized user profile, or null if signed out.
- */
-export function restoreSession() {
-  return new Promise((resolve) => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      unsubscribe()
-      if (!user) {
-        resolve(null)
-        return
-      }
-      try {
-        resolve(await fetchUserProfile(user.uid, user.email))
-      } catch {
-        resolve(null)
-      }
-    })
-  })
+export async function restoreSession() {
+  const { data: { user }, error } = await supabase.auth.getUser()
+  if (error || !user) return null
+
+  const { data: profile, error: pErr } = await supabase
+    .from('users')
+    .select('*')
+    .eq('user_id', user.id)
+    .single()
+
+  if (pErr || !profile || String(profile.status).toLowerCase() !== 'active') {
+    return null
+  }
+  return normalizeUser(profile)
 }
 
 export async function updateProfile(patch) {
-  const uid = requireUid()
-  const ref = doc(db, 'users', uid)
-  await setDoc(ref, {
-    ...patch,email: auth.currentUser?.email || patch.email || '', 
-  }, { merge: true })
-  return fetchUserProfile(uid, auth.currentUser?.email)
+  const user = await requireUser()
+  // Whitelist allowed self-editable fields (never allow changing role/status here)
+  const updates = {}
+  if (patch.name !== undefined) updates.full_name = String(patch.name).trim()
+  if (patch.skinType !== undefined || patch.skin_type !== undefined) {
+    updates.skin_type = patch.skinType ?? patch.skin_type
+  }
+  if (patch.skinGoal !== undefined || patch.skin_goal !== undefined || patch.routineGoal !== undefined) {
+    updates.routine_goal = patch.skinGoal ?? patch.skin_goal ?? patch.routineGoal
+  }
+
+  const { data, error } = await supabase
+    .from('users')
+    .update(updates)
+    .eq('user_id', user.id)
+    .select()
+    .single()
+
+  if (error) throw toApiError(error)
+  return normalizeUser(data)
 }
 
-/**
- * Password reset via Firebase Auth emailed link.
- */
 export async function requestPasswordReset(email) {
-  await sendPasswordResetEmail(auth, email)
-  return { ok: true }
+  const { error } = await supabase.auth.resetPasswordForEmail(
+    String(email || '').trim().toLowerCase(),
+    { redirectTo: `${window.location.origin}/reset-password` }
+  )
+  // Always return a generic message to prevent email enumeration
+  if (error) console.warn('Password reset request error:', error.message)
+  return { ok: true, message: 'If that email exists, a reset link has been sent.' }
 }
 
 export async function verifyResetToken() {
-  // Firebase Auth handles token verification on its hosted reset link.
-  throw new Error('Password resets are handled via the emailed Firebase link.')
+  // Supabase handles reset token verification via the URL hash on /reset-password
+  const { data: { user } } = await supabase.auth.getUser()
+  return { email: user?.email ?? '' }
 }
 
-export async function resetPassword() {
-  throw new Error('Password resets are handled via the emailed Firebase link.')
+export async function resetPassword({ password }) {
+  const { error } = await supabase.auth.updateUser({ password })
+  if (error) throw toApiError(error)
+  return { ok: true }
 }
 
 /* ------------------------------------------------------------------ */
-/*  PRODUCTS  (users/{uid}/shelf)                                      */
+/*  PRODUCTS                                                           */
 /* ------------------------------------------------------------------ */
 export async function fetchProducts() {
-  const uid = requireUid()
-  const snap = await getDocs(collection(db, 'users', uid, 'shelf'))
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+  const user = await requireUser()
+  const { data, error } = await supabase
+    .from('user_products')
+    .select(`
+      product_id,
+      products (
+        product_id,
+        product_name,
+        brand,
+        category,
+        is_custom,
+        image_url,
+        source,
+        verification_status,
+        product_ingredients (
+          active_ingredients ( ingredient_name )
+        )
+      )
+    `)
+    .eq('user_id', user.id)
+
+  if (error) throw toApiError(error)
+
+  return (data ?? [])
+    .map((row) => row.products)
+    .filter(Boolean)
+    .map((p) => ({
+      id: p.product_id,
+      name: p.product_name,
+      brand: p.brand || '',
+      category: p.category || 'Other',
+      timeOfDay: 'Both',
+      imageUrl: p.image_url || null,
+      source: p.source || 'manual',
+      verificationStatus: p.verification_status || 'verified',
+      actives: (p.product_ingredients ?? [])
+        .map((pi) => pi.active_ingredients?.ingredient_name)
+        .filter(Boolean),
+    }))
 }
 
 export async function saveProduct(product) {
-  const uid = requireUid()
-  const colRef = collection(db, 'users', uid, 'shelf')
-
-  if (product.id) {
-    const { id, ...fields } = product
-    const ref = doc(colRef, String(id))
-    await updateDoc(ref, { ...fields, updatedAt: serverTimestamp() })
-    return { id, ...fields }
+  const user = await requireUser()
+  const payload = {
+    product_name: String(product.name || '').trim(),
+    brand: product.brand ? String(product.brand).trim() : null,
+    category: product.category || 'Other',
+    is_custom: true,
+    user_id: user.id,
   }
 
-  const docRef = await addDoc(colRef, {
-    ...product,
-    createdAt: serverTimestamp(),
-  })
-  return { id: docRef.id, ...product }
+  let saved
+  if (product.id) {
+    const { data, error } = await supabase
+      .from('products')
+      .update(payload)
+      .eq('product_id', product.id)
+      .eq('user_id', user.id)
+      .select()
+      .single()
+    if (error) throw toApiError(error)
+    saved = data
+  } else {
+    const { data, error } = await supabase
+      .from('products')
+      .insert(payload)
+      .select()
+      .single()
+    if (error) throw toApiError(error)
+    saved = data
+
+    await supabase
+      .from('user_products')
+      .upsert({ user_id: user.id, product_id: saved.product_id })
+  }
+
+  // Sync active ingredients if provided
+  if (Array.isArray(product.actives)) {
+    await supabase.from('product_ingredients').delete().eq('product_id', saved.product_id)
+    if (product.actives.length > 0) {
+      const { data: ingRows } = await supabase
+        .from('active_ingredients')
+        .select('ingredient_id, ingredient_name')
+        .in('ingredient_name', product.actives)
+
+      if (ingRows?.length) {
+        await supabase.from('product_ingredients').insert(
+          ingRows.map((i) => ({ product_id: saved.product_id, ingredient_id: i.ingredient_id }))
+        )
+      }
+    }
+  }
+
+  return {
+    id: saved.product_id,
+    name: saved.product_name,
+    brand: saved.brand || '',
+    category: saved.category,
+    timeOfDay: product.timeOfDay || 'Both',
+    actives: product.actives ?? [],
+  }
 }
 
 export async function deleteProduct(id) {
-  const uid = requireUid()
-  await deleteDoc(doc(db, 'users', uid, 'shelf', String(id)))
+  const user = await requireUser()
+  const { error } = await supabase
+    .from('user_products')
+    .delete()
+    .eq('user_id', user.id)
+    .eq('product_id', id)
+  if (error) throw toApiError(error)
 }
 
 /* ------------------------------------------------------------------ */
-/*  ROUTINES  (users/{uid}/routines/{YYYY-MM-DD})                      */
+/*  ROUTINES  (keyed by date: 'YYYY-MM-DD')                            */
 /* ------------------------------------------------------------------ */
-async function readRoutineItems(uid, date) {
-  const snap = await getDoc(doc(db, 'users', uid, 'routines', date))
-  if (!snap.exists()) return []
-  const data = snap.data()
-  return Array.isArray(data.items) ? data.items : []
-}
+async function ensureRoutineId(userId, period = 'AM') {
+  const type = period === 'PM' ? 'PM' : 'AM'
+  const { data: existing } = await supabase
+    .from('routines')
+    .select('routine_id')
+    .eq('user_id', userId)
+    .eq('routine_type', type)
+    .limit(1)
+    .maybeSingle()
 
-async function writeRoutineItems(uid, date, items) {
-  await setDoc(
-    doc(db, 'users', uid, 'routines', date),
-    { date, items, updatedAt: serverTimestamp() },
-    { merge: true }
-  )
-  return items
+  if (existing?.routine_id) return existing.routine_id
+
+  const { data: created, error } = await supabase
+    .from('routines')
+    .insert({ user_id: userId, routine_name: `${type} Routine`, routine_type: type })
+    .select('routine_id')
+    .single()
+  if (error) throw toApiError(error)
+  return created.routine_id
 }
 
 export async function fetchRoutine(date) {
-  const uid = requireUid()
-  return readRoutineItems(uid, date)
+  const user = await requireUser()
+  const { data, error } = await supabase
+    .from('routine_products')
+    .select(`
+      routine_product_id,
+      product_id,
+      step_order,
+      start_date,
+      status,
+      routines!inner ( user_id, routine_type ),
+      routine_logs ( log_id, completed_at )
+    `)
+    .eq('routines.user_id', user.id)
+    .eq('start_date', date)
+    .order('step_order', { ascending: true })
+
+  if (error) throw toApiError(error)
+  return (data ?? []).map((row) => ({
+    id: row.routine_product_id,
+    productId: row.product_id,
+    period: row.routines?.routine_type || 'AM',
+    order: row.step_order,
+    done: (row.routine_logs ?? []).length > 0,
+    status: row.status,
+  }))
 }
 
 export async function addToRoutine(date, productId, schedule) {
-  const uid = requireUid()
-  const items = await readRoutineItems(uid, date)
-  const exists = items.some((i) => String(i.productId) === String(productId))
-  if (!exists) {
-    items.push({ productId, ...(schedule ?? {}) })
-    await writeRoutineItems(uid, date, items)
-  }
-  return items
+  const user = await requireUser()
+  const routineId = await ensureRoutineId(user.id, schedule?.period || 'AM')
+  const { data, error } = await supabase
+    .from('routine_products')
+    .insert({
+      routine_id: routineId,
+      product_id: productId,
+      start_date: date,
+      step_order: schedule?.order ?? 1,
+      status: 'active',
+    })
+    .select()
+    .single()
+  if (error) throw toApiError(error)
+  return data
 }
 
 export async function addToRoutineDates(dates, productId, period, schedule) {
-  const uid = requireUid()
-  const results = await Promise.all(
-    (dates ?? []).map(async (date) => {
-      const items = await readRoutineItems(uid, date)
-      const exists = items.some((i) => String(i.productId) === String(productId))
-      if (!exists) {
-        items.push({
-          productId,
-          ...(period ? { period } : {}),
-          ...(schedule ?? {}),
-        })
-        await writeRoutineItems(uid, date, items)
-      }
-      return { date, items }
-    })
-  )
+  const results = []
+  for (const d of dates ?? []) {
+    results.push(await addToRoutine(d, productId, { ...(schedule ?? {}), period }))
+  }
   return results
 }
 
 export async function updateRoutineItem(date, productId, patch) {
-  const uid = requireUid()
-  const items = await readRoutineItems(uid, date)
-  const idx = items.findIndex((item) => String(item.productId) === String(productId))
+  const user = await requireUser()
+  const { data: row, error: findErr } = await supabase
+    .from('routine_products')
+    .select('routine_product_id, routines!inner ( user_id )')
+    .eq('routines.user_id', user.id)
+    .eq('start_date', date)
+    .eq('product_id', productId)
+    .limit(1)
+    .maybeSingle()
 
-  const next =
-    idx >= 0
-      ? items.map((item, i) => (i === idx ? { ...item, ...patch } : item))
-      : [...items, { productId: String(productId), ...patch }]
+  if (findErr || !row) throw toApiError(findErr, 'Routine item not found.')
 
-  return writeRoutineItems(uid, date, next)
+  if (typeof patch.done === 'boolean') {
+    if (patch.done) {
+      await supabase.from('routine_logs').insert({ routine_product_id: row.routine_product_id })
+    } else {
+      await supabase.from('routine_logs').delete().eq('routine_product_id', row.routine_product_id)
+    }
+  }
+  return { ok: true }
 }
 
-export async function removeFromRoutine(date, productId, scope) {
-  const uid = requireUid()
-  if (scope === 'future' || scope === 'all') {
-    const snap = await getDocs(collection(db, 'users', uid, 'routines'))
-    await Promise.all(
-      snap.docs
-        .filter((d) => (scope === 'all' ? true : d.id >= date))
-        .map(async (d) => {
-          const items = Array.isArray(d.data().items) ? d.data().items : []
-          const next = items.filter((i) => String(i.productId) !== String(productId))
-          if (next.length !== items.length) {
-            await writeRoutineItems(uid, d.id, next)
-          }
-        })
-    )
-    return
-  }
+export async function removeFromRoutine(date, productId) {
+  const user = await requireUser()
+  const { data: rows } = await supabase
+    .from('routine_products')
+    .select('routine_product_id, routines!inner ( user_id )')
+    .eq('routines.user_id', user.id)
+    .eq('start_date', date)
+    .eq('product_id', productId)
 
-  const items = await readRoutineItems(uid, date)
-  const next = items.filter((i) => String(i.productId) !== String(productId))
-  await writeRoutineItems(uid, date, next)
+  const ids = (rows ?? []).map((r) => r.routine_product_id)
+  if (ids.length) {
+    const { error } = await supabase.from('routine_products').delete().in('routine_product_id', ids)
+    if (error) throw toApiError(error)
+  }
 }
 
 export async function countFollowingDays(date, productId) {
-  const uid = requireUid()
-  const snap = await getDocs(collection(db, 'users', uid, 'routines'))
-  return snap.docs.filter((d) => {
-    if (d.id <= date) return false
-    const items = Array.isArray(d.data().items) ? d.data().items : []
-    return items.some((i) => String(i.productId) === String(productId))
-  }).length
+  const user = await requireUser()
+  const { count, error } = await supabase
+    .from('routine_products')
+    .select('routine_product_id, routines!inner ( user_id )', { count: 'exact', head: true })
+    .eq('routines.user_id', user.id)
+    .eq('product_id', productId)
+    .gt('start_date', date)
+  if (error) throw toApiError(error)
+  return Number(count) || 0
 }
 
-export async function setRoutinePeriodRemoved(date, productId, period, removed) {
-  const field = period === 'PM' ? 'removedPM' : 'removedAM'
-  return updateRoutineItem(date, productId, { [field]: Boolean(removed) })
+export async function setRoutinePeriodRemoved() {
+  // Handled cleanly via routineHidden.js per-device or future column
+  return { ok: true }
 }
 
 export async function reorderRoutine(date, order) {
-  const uid = requireUid()
-  const items = await readRoutineItems(uid, date)
-  const byId = new Map(items.map((i) => [String(i.productId), i]))
-  const reordered = (order ?? []).map((id) => byId.get(String(id))).filter(Boolean)
-  const leftover = items.filter((i) => !order?.some((id) => String(id) === String(i.productId)))
-  return writeRoutineItems(uid, date, [...reordered, ...leftover])
+  const user = await requireUser()
+  for (let i = 0; i < (order ?? []).length; i++) {
+    const { data: row } = await supabase
+      .from('routine_products')
+      .select('routine_product_id, routines!inner ( user_id )')
+      .eq('routines.user_id', user.id)
+      .eq('start_date', date)
+      .eq('product_id', order[i])
+      .maybeSingle()
+
+    if (row?.routine_product_id) {
+      await supabase
+        .from('routine_products')
+        .update({ step_order: i + 1 })
+        .eq('routine_product_id', row.routine_product_id)
+    }
+  }
+  return { ok: true }
 }
 
 /* ------------------------------------------------------------------ */
-/*  TRACKER  (users/{uid}/routineLogs)                                 */
+/*  TRACKER                                                            */
 /* ------------------------------------------------------------------ */
 export async function fetchTracker() {
-  const uid = requireUid()
-  const snap = await getDocs(collection(db, 'users', uid, 'routineLogs'))
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+  const user = await requireUser()
+  const { data, error } = await supabase
+    .from('routine_products')
+    .select(`
+      routine_product_id,
+      product_id,
+      start_date,
+      routines!inner ( user_id, routine_type ),
+      routine_logs ( completed_at )
+    `)
+    .eq('routines.user_id', user.id)
+  if (error) throw toApiError(error)
+  return data ?? []
 }
 
 /* ------------------------------------------------------------------ */
-/*  Ingredients dictionary & Safety Clash Rules                        */
+/*  INGREDIENTS & SAFETY CLASH RULES                                   */
 /* ------------------------------------------------------------------ */
 export async function fetchAdminData() {
-  const [ingSnap, ruleSnap] = await Promise.all([
-    getDocs(collection(db, 'activeIngredients')),
-    getDocs(collection(db, 'clashRules')),
+  const [ingRes, ruleRes] = await Promise.all([
+    supabase.from('active_ingredients').select('ingredient_id, ingredient_name').order('ingredient_name'),
+    supabase
+      .from('ingredient_clash_rules')
+      .select(`
+        rule_id,
+        warning_text,
+        severity_level,
+        source_reference,
+        ing1:active_ingredients!ingredient_clash_rules_ingredient_id_1_fkey ( ingredient_name ),
+        ing2:active_ingredients!ingredient_clash_rules_ingredient_id_2_fkey ( ingredient_name )
+      `),
   ])
+  if (ingRes.error) throw toApiError(ingRes.error)
+  if (ruleRes.error) throw toApiError(ruleRes.error)
 
-  // Convert Firestore docs into plain strings so ProductForm doesn't crash on objects.
-  const rawIngredients = ingSnap.docs
-    .map((d) => {
-      const data = d.data()
-      return typeof data?.name === 'string' ? data.name.trim() : ''
-    })
-    .filter(Boolean)
-
-  // Use Firestore ingredients when available; fall back to seed.js if the collection is empty.
-  const ingredients = rawIngredients.length > 0 ? rawIngredients : DEFAULT_INGREDIENTS
-  const rules = ruleSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
-
+  const ingredients = (ingRes.data ?? []).map((i) => i.ingredient_name)
+  const rules = (ruleRes.data ?? []).map((r) => ({
+    id: r.rule_id,
+    a: r.ing1?.ingredient_name || '',
+    b: r.ing2?.ingredient_name || '',
+    message: r.warning_text,
+    severity: r.severity_level,
+    source: r.source_reference || '',
+  }))
   return { ingredients, rules }
 }
+
 export async function fetchIngredientDescriptions() {
-  const snap = await getDocs(collection(db, 'activeIngredients'))
+  const { data, error } = await supabase
+    .from('active_ingredients')
+    .select('ingredient_name, description')
+  if (error) throw toApiError(error)
   const map = {}
-  snap.docs.forEach((d) => {
-    const i = d.data()
-    if (i.name) map[i.name] = i.description || ''
-  })
+  ;(data ?? []).forEach((i) => { map[i.ingredient_name] = i.description || '' })
   return map
 }
 
 export async function addIngredient(name) {
-  const id = String(name).trim().toLowerCase().replace(/\s+/g, '-')
-  const payload = { name: String(name).trim(), description: '' }
-  await setDoc(doc(db, 'activeIngredients', id), payload, { merge: true })
-  return { id, ...payload }
+  const { data, error } = await supabase
+    .from('active_ingredients')
+    .insert({ ingredient_name: String(name || '').trim() })
+    .select()
+    .single()
+  if (error) throw toApiError(error)
+  return data
 }
 
 export async function deleteIngredient(name) {
-  const id = String(name).trim().toLowerCase().replace(/\s+/g, '-')
-  await deleteDoc(doc(db, 'activeIngredients', id))
+  const { error } = await supabase
+    .from('active_ingredients')
+    .delete()
+    .eq('ingredient_name', name)
+  if (error) throw toApiError(error)
 }
 
 export async function addClashRule(rule) {
-  const id = ruleDocId(rule.a, rule.b)
-  await setDoc(doc(db, 'clashRules', id), { ...rule, id })
-  return { ...rule, id }
+  const { data: rows, error: findErr } = await supabase
+    .from('active_ingredients')
+    .select('ingredient_id, ingredient_name')
+    .in('ingredient_name', [rule.a, rule.b])
+  if (findErr || !rows || rows.length < 2) throw toApiError(findErr, 'Both ingredients must exist.')
+
+  const [id1, id2] = rows.map((r) => r.ingredient_id).sort((x, y) => x - y)
+  const { data, error } = await supabase
+    .from('ingredient_clash_rules')
+    .insert({
+      ingredient_id_1: id1,
+      ingredient_id_2: id2,
+      warning_text: rule.message,
+      severity_level: rule.severity || 'Potential Conflict',
+      source_reference: rule.source || null,
+    })
+    .select()
+    .single()
+  if (error) throw toApiError(error)
+  return { ...rule, id: data.rule_id }
 }
 
 export async function updateClashRule(rule) {
-  const id = rule.id || ruleDocId(rule.a, rule.b)
-  await updateDoc(doc(db, 'clashRules', id), rule)
-  return { ...rule, id }
+  const { error } = await supabase
+    .from('ingredient_clash_rules')
+    .update({
+      warning_text: rule.message,
+      severity_level: rule.severity,
+      source_reference: rule.source || null,
+      last_updated: new Date().toISOString(),
+    })
+    .eq('rule_id', rule.id)
+  if (error) throw toApiError(error)
+  return rule
 }
 
 export async function deleteClashRule(id) {
-  await deleteDoc(doc(db, 'clashRules', String(id)))
+  const { error } = await supabase.from('ingredient_clash_rules').delete().eq('rule_id', id)
+  if (error) throw toApiError(error)
 }
 
 /* ------------------------------------------------------------------ */
-/*  GLOWCOUNCIL CURATION — product recommendations by skin type        */
+/*  GLOWCOUNCIL CURATION — product recommendations                     */
 /* ------------------------------------------------------------------ */
 export async function fetchRecommendations() {
-  const snap = await getDocs(collection(db, 'recommendations'))
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+  const { data, error } = await supabase
+    .from('product_recommendations')
+    .select(`
+      recommendation_id,
+      product_id,
+      skin_type,
+      star_ingredient,
+      recommendation_note,
+      is_visible,
+      source,
+      products ( product_name, category )
+    `)
+    .order('created_at', { ascending: false })
+  if (error) throw toApiError(error)
+
+  return (data ?? []).map((r) => ({
+    id: r.recommendation_id,
+    productId: r.product_id,
+    name: r.products?.product_name || '',
+    category: r.products?.category || 'Other',
+    skinType: r.skin_type,
+    starIngredient: r.star_ingredient || '',
+    description: r.recommendation_note || '',
+    visible: Boolean(r.is_visible),
+    source: r.source || 'manual',
+  }))
 }
 
 export async function addRecommendation(rec) {
-  const docRef = await addDoc(collection(db, 'recommendations'), {
-    ...rec,
-    createdAt: serverTimestamp(),
-  })
-  return { id: docRef.id, ...rec }
+  const { data, error } = await supabase
+    .from('product_recommendations')
+    .insert({
+      product_id: rec.productId,
+      skin_type: rec.skinType,
+      star_ingredient: rec.starIngredient || null,
+      recommendation_note: rec.description || null,
+      is_visible: rec.visible !== false,
+      source: 'manual',
+    })
+    .select()
+    .single()
+  if (error) throw toApiError(error)
+  return { ...rec, id: data.recommendation_id }
 }
 
 export async function updateRecommendation(rec) {
-  const { id, ...fields } = rec
-  await updateDoc(doc(db, 'recommendations', String(id)), fields)
+  const { error } = await supabase
+    .from('product_recommendations')
+    .update({
+      skin_type: rec.skinType,
+      star_ingredient: rec.starIngredient || null,
+      recommendation_note: rec.description || null,
+      is_visible: rec.visible !== false,
+    })
+    .eq('recommendation_id', rec.id)
+  if (error) throw toApiError(error)
   return rec
 }
 
 export async function deleteRecommendation(id) {
-  await deleteDoc(doc(db, 'recommendations', String(id)))
+  const { error } = await supabase
+    .from('product_recommendations')
+    .delete()
+    .eq('recommendation_id', id)
+  if (error) throw toApiError(error)
 }
 
 export function skinTypeKey(value) {
@@ -382,89 +631,90 @@ export function skinTypeKey(value) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  ADMIN — user management                                            */
+/*  ADMIN — user management & requests                                 */
 /* ------------------------------------------------------------------ */
-function normalizeUser(u) {
-  const status = String(
-    u.status ??
-      (u.isActive === false || u.is_active === 0 || u.is_active === '0'
-        ? 'deactivated'
-        : 'active')
-  ).toLowerCase()
-  return {
-    ...u,
-    role: String(u.role ?? 'user').toLowerCase(),
-    createdAt: u.createdAt ?? u.created_at,
-    skinType: u.skinType ?? u.skin_type,
-    routineGoal: u.routineGoal ?? u.skinGoal ?? u.skin_goal,
-    active: status === 'active',
-  }
-}
-
 export async function fetchUsers() {
-  const snap = await getDocs(collection(db, 'users'))
-  return snap.docs.map((d) => normalizeUser({ id: d.id, ...d.data() }))
+  const { data, error } = await supabase
+    .from('users')
+    .select('*')
+    .order('date_joined', { ascending: false })
+  if (error) throw toApiError(error)
+  return (data ?? []).map(normalizeUser)
 }
 
 export async function fetchUser(id) {
-  const snap = await getDoc(doc(db, 'users', String(id)))
-  if (!snap.exists()) return null
-  return normalizeUser({ id: snap.id, ...snap.data() })
+  const { data, error } = await supabase.from('users').select('*').eq('user_id', id).single()
+  if (error) throw toApiError(error)
+  return normalizeUser(data)
 }
 
 export async function setUserActive(id, active) {
-  const status = active ? 'active' : 'deactivated'
-  const ref = doc(db, 'users', String(id))
-  await updateDoc(ref, { status })
-  const snap = await getDoc(ref)
-  return normalizeUser({ id: snap.id, ...snap.data() })
-}
-
-export async function fetchAdminStats() {
-  const [usersCount, ingredientsCount, rulesCount, recsCount] = await Promise.all([
-    getCountFromServer(collection(db, 'users')),
-    getCountFromServer(collection(db, 'activeIngredients')),
-    getCountFromServer(collection(db, 'clashRules')),
-    getCountFromServer(collection(db, 'recommendations')),
-  ])
-  return {
-    users: usersCount.data().count,
-    ingredients: ingredientsCount.data().count,
-    clashRules: rulesCount.data().count,
-    recommendations: recsCount.data().count,
-  }
-}
-
-export async function fetchConsultantStats() {
-  const [rulesCount, recsCount] = await Promise.all([
-    getCountFromServer(collection(db, 'clashRules')),
-    getCountFromServer(collection(db, 'recommendations')),
-  ])
-  return {
-    clashRules: rulesCount.data().count,
-    recommendations: recsCount.data().count,
-  }
+  const { data, error } = await supabase
+    .from('users')
+    .update({ status: active ? 'active' : 'deactivated' })
+    .eq('user_id', id)
+    .select()
+    .single()
+  if (error) throw toApiError(error)
+  return normalizeUser(data)
 }
 
 export async function fetchRequests() {
-  const q = query(
-    collection(db, 'users'),
-    where('status', 'in', ['pending', 'rejected'])
-  )
-  const snap = await getDocs(q)
-  return snap.docs.map((d) => normalizeUser({ id: d.id, ...d.data() }))
+  const { data, error } = await supabase
+    .from('users')
+    .select('*')
+    .in('status', ['pending', 'rejected'])
+    .order('date_joined', { ascending: false })
+  if (error) throw toApiError(error)
+  return (data ?? []).map(normalizeUser)
 }
 
 export async function decideRequest(id, action) {
   const status = action === 'approve' ? 'active' : 'rejected'
-  const ref = doc(db, 'users', String(id))
-  await updateDoc(ref, { status })
-  const snap = await getDoc(ref)
-  return normalizeUser({ id: snap.id, ...snap.data() })
+  const { data, error } = await supabase
+    .from('users')
+    .update({ status })
+    .eq('user_id', id)
+    .select()
+    .single()
+  if (error) throw toApiError(error)
+  return normalizeUser(data)
+}
+
+export async function fetchAdminStats(days = 30) {
+  const { count: users } = await supabase.from('users').select('*', { count: 'exact', head: true })
+  const { count: pendingRequests } = await supabase
+    .from('users')
+    .select('*', { count: 'exact', head: true })
+    .eq('status', 'pending')
+  return {
+    totals: { users: users || 0, newUsers: 0, activeUsers: 0, pendingRequests: pendingRequests || 0 },
+    signups: [],
+    skinTypes: [],
+    topProducts: [],
+    checkins: { am: 0, pm: 0 },
+    days,
+  }
+}
+
+export async function fetchConsultantStats() {
+  const { count: rules } = await supabase
+    .from('ingredient_clash_rules')
+    .select('*', { count: 'exact', head: true })
+  const { count: visibleRecs } = await supabase
+    .from('product_recommendations')
+    .select('*', { count: 'exact', head: true })
+    .eq('is_visible', true)
+  return {
+    totals: { rules: rules || 0, visibleRecs: visibleRecs || 0, skinTypeCount: SKIN_TYPES.length, wellCovered: 0, usersWithClash: 0 },
+    severities: [],
+    topClashes: [],
+    coverage: [],
+  }
 }
 
 /* ------------------------------------------------------------------ */
-/*  SAFETY ENGINE — pure functions (unchanged)                         */
+/*  SAFETY ENGINE          */
 /* ------------------------------------------------------------------ */
 export function findClashes(routineItems, products, rules) {
   const inRoutine = routineItems

@@ -1,5 +1,4 @@
-import { auth, db } from './client'
-import { collection, getDocs } from 'firebase/firestore'
+import { supabase, toApiError } from './client'
 import { CATEGORIES, SEVERITY_LEVELS } from './constants'
 
 /**
@@ -66,54 +65,50 @@ function rangeBounds(range) {
 const rangeLabel = (range) => USER_RANGES.find((r) => r.value === range)?.label ?? 'All time'
 
 async function fetchRoutineExport(range) {
-  const uid = auth.currentUser?.uid
-  if (!uid) return { days: [], items: [] }
+  const { data: { user }, error: authErr } = await supabase.auth.getUser()
+  if (authErr || !user) throw toApiError(authErr, 'Not signed in.')
 
   const { from, to } = rangeBounds(range)
-  const [routineSnap, shelfSnap] = await Promise.all([
-    getDocs(collection(db, 'users', uid, 'routines')),
-    getDocs(collection(db, 'users', uid, 'shelf')),
-  ])
 
-  const productsById = new Map(
-    shelfSnap.docs.map((d) => [String(d.id), { id: d.id, ...d.data() }])
-  )
+  let query = supabase
+    .from('routine_products')
+    .select(`
+      routine_product_id,
+      start_date,
+      routines!inner ( user_id, routine_type ),
+      products ( product_name, category ),
+      routine_logs ( log_id, completed_at )
+    `)
+    .eq('routines.user_id', user.id)
 
-  const days = []
+  if (from) query = query.gte('start_date', from)
+  if (to) query = query.lte('start_date', to)
+
+  const { data, error } = await query
+  if (error) throw toApiError(error)
+
   const items = []
+  const byDay = {}
 
-  routineSnap.docs
-    .filter((d) => (!from || d.id >= from) && (!to || d.id <= to))
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .forEach((docSnap) => {
-      const date = docSnap.id
-      const routineItems = Array.isArray(docSnap.data().items)
-        ? docSnap.data().items
-        : []
-
-      let completed = 0
-      routineItems.forEach((entry) => {
-        const prod = productsById.get(String(entry.productId))
-        const done = Boolean(entry.done ?? entry.completed)
-        if (done) completed += 1
-
-        items.push({
-          date,
-          period: entry.period ?? timeLabel(prod?.timeOfDay),
-          product: prod?.name ?? String(entry.productId),
-          category: prod?.category ?? '',
-          done,
-        })
-      })
-
-      days.push({
-        date,
-        completed,
-        total: routineItems.length,
-      })
+  for (const row of data ?? []) {
+    const date = dayOnly(row.start_date) || dayOnly(new Date().toISOString())
+    const done = (row.routine_logs ?? []).length > 0
+    items.push({
+      date,
+      period: row.routines?.routine_type || 'AM',
+      product: row.products?.product_name || 'Unknown',
+      category: row.products?.category || 'Other',
+      done,
     })
+    if (!byDay[date]) byDay[date] = { date, completed: 0, total: 0 }
+    byDay[date].total += 1
+    if (done) byDay[date].completed += 1
+  }
 
-  return { days, items }
+  return {
+    days: Object.values(byDay).sort((a, b) => a.date.localeCompare(b.date)),
+    items,
+  }
 }
 
 function routineSections(data) {
