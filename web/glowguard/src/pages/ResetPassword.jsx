@@ -5,6 +5,7 @@ import {
   verifyResetToken,
   resetPassword,
 } from '../api/services'
+import { supabase } from '../api/client'
 
 import authBg from '../assets/log/land bg.png'
 import cardImage from '../assets/log/signup-card.png'
@@ -226,33 +227,36 @@ export default function ResetPassword() {
      so an expired/used link is caught immediately.
   ------------------------------------------------------- */
   useEffect(() => {
-    if (!token) {
-      setView('request')
-      return undefined
-    }
+  // 1. Check if Supabase redirected back with an error in the URL hash
+  const hashParams = new URLSearchParams(window.location.hash.substring(1))
+  const hashError = hashParams.get('error_description')
+  if (hashError) {
+    setError(decodeURIComponent(hashError.replace(/\+/g, ' ')))
+    setView('invalid')
+    return undefined
+  }
 
-    let cancelled = false
-    setView('checking')
-
-    verifyResetToken(token)
-      .then((data) => {
-        if (cancelled) return
-        setMaskedEmail(data?.email || '')
+  // 2. Listen for Supabase's PASSWORD_RECOVERY event
+  const { data: { subscription } } = supabase.auth.onAuthStateChange(
+    (event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setMaskedEmail(session?.user?.email || '')
+        setError('')
         setView('form')
-      })
-      .catch((err) => {
-        if (cancelled) return
-        setError(
-          err.response?.data?.error ||
-            'This reset link is invalid or has expired.'
-        )
-        setView('invalid')
-      })
-
-    return () => {
-      cancelled = true
+      }
     }
-  }, [token])
+  )
+
+  // 3. Fallback: if the session was already established before the listener mounted
+  supabase.auth.getSession().then(({ data: { session } }) => {
+    if (session && window.location.hash.includes('type=recovery')) {
+      setMaskedEmail(session.user?.email || '')
+      setView('form')
+    }
+  })
+
+  return () => subscription.unsubscribe()
+}, [])
 
   useEffect(
     () => () => {
@@ -301,46 +305,38 @@ export default function ResetPassword() {
      STEP 2 — choose a new password
   ------------------------------------------------------- */
   const submitNewPassword = async (event) => {
-    event.preventDefault()
-    if (busy) return
+  event.preventDefault()
+  if (busy) return
 
-    if (password.length < MIN_LENGTH) {
-      setError(`Password must contain at least ${MIN_LENGTH} characters.`)
-      return
-    }
-    if (password !== confirm) {
-      setError('Passwords do not match.')
-      return
-    }
-
-    setError('')
-    setBusy(true)
-
-    try {
-      await resetPassword({ token, password })
-      setView('done')
-      redirectTimer.current = window.setTimeout(
-        () => navigate('/auth', { replace: true }),
-        3500
-      )
-    } catch (err) {
-      const message =
-        err.response?.data?.error ||
-        'We could not reset your password. Please try again.'
-
-      // 410 (or 404) means the token is no longer usable — send them to the
-      // "link expired" state. A 400 is just a validation message (e.g. too
-      // short), so it stays on the form.
-      if ([404, 410].includes(err.response?.status)) {
-        setError(message)
-        setView('invalid')
-      } else {
-        setError(message)
-      }
-    } finally {
-      setBusy(false)
-    }
+  if (password.length < MIN_LENGTH) {
+    setError(`Password must contain at least ${MIN_LENGTH} characters.`)
+    return
   }
+  if (password !== confirm) {
+    setError('Passwords do not match.')
+    return
+  }
+
+  setError('')
+  setBusy(true)
+
+  try {
+    const { error: updateError } = await supabase.auth.updateUser({
+      password,
+    })
+    if (updateError) throw updateError
+
+    setView('done')
+    redirectTimer.current = window.setTimeout(
+      () => navigate('/auth', { replace: true }),
+      3500
+    )
+  } catch (err) {
+    setError(err.message || 'We could not reset your password. Please try again.')
+  } finally {
+    setBusy(false)
+  }
+}
 
   const ErrorBanner = () =>
     error ? (
